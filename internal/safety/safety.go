@@ -21,11 +21,19 @@ import (
 var protectedRel = []string{
 	".ssh", ".gnupg", ".aws", ".azure", ".config", ".kube", ".docker", ".netrc",
 	".npmrc", ".yarnrc", ".pgpass", ".password-store", ".local",
-	".claude", ".codex", ".cursor", ".gemini", ".jcode", ".opencode", ".agents", ".vscode",
+	// Claude Code keeps its configuration and memory here, and is likely the
+	// tool running macsweep.
+	".claude", ".agents", ".vscode",
 	"Library/Keychains", "Library/Preferences", "Library/Mobile Documents",
 	"Library/Mail", "Library/Messages", "Library/Group Containers", "Library/Containers",
 	"Library/Cookies", "Library/Accounts", "Library/Safari", "Library/LaunchAgents",
 	"Library/Logs/macsweep",
+}
+
+// Tool folders the user may retire, but only to the Trash: they can hold login
+// tokens, so a permanent delete is never done in one step.
+var TrashOnlyRel = []string{
+	".jcode", ".codex", ".cursor", ".gemini", ".opencode", ".rustup", ".cargo", ".bun", ".ollama",
 }
 
 // Folders that may have things deleted inside them, but are never deleted themselves.
@@ -48,6 +56,7 @@ type Guard struct {
 	protected    []string
 	containers   []string
 	projectRoots []string
+	trashOnly    []string
 }
 
 func New(home string, cfg config.Config) *Guard {
@@ -63,6 +72,9 @@ func New(home string, cfg config.Config) *Guard {
 	}
 	for _, p := range cfg.ExtraProtected {
 		g.protected = append(g.protected, abs(p))
+	}
+	for _, p := range TrashOnlyRel {
+		g.trashOnly = append(g.trashOnly, abs(p))
 	}
 	for _, p := range containerRel {
 		g.containers = append(g.containers, abs(p))
@@ -109,6 +121,11 @@ func (g *Guard) Check(path string, trash bool) error {
 	if trash {
 		return nil
 	}
+	for _, t := range g.trashOnly {
+		if within(path, t) {
+			return errors.New("pasta de ferramenta: só pode ir para o Lixo, não ser apagada direto")
+		}
+	}
 	base := filepath.Base(path)
 	for _, root := range g.projectRoots {
 		if within(path, root) {
@@ -133,6 +150,10 @@ func (g *Guard) Check(path string, trash bool) error {
 	}
 	return nil
 }
+
+// FindSecret returns the first secret-looking file or repository inside root
+// (node_modules skipped), or "" if there is none.
+func FindSecret(root string) string { return findSecret(root) }
 
 func findSecret(root string) string {
 	var found string
@@ -174,6 +195,7 @@ func LooksSecret(name string, isDir bool) bool {
 	}
 	switch n {
 	case "credentials", "credentials.json", "secrets.json", "secrets.yaml", "secrets.yml",
+		"auth.json", "token.json", "tokens.json",
 		".netrc", ".npmrc", "npmrc", ".pgpass", ".htpasswd":
 		return true
 	}

@@ -48,6 +48,8 @@ func TestCheck(t *testing.T) {
 		"Library/Keychains/login.keychain-db",
 		"Downloads/big.iso",
 		".Trash/old-project/.env",
+		".jcode/sessions/a.json",
+		".claude/settings.json",
 	)
 	link := filepath.Join(home, "Library/Caches/link")
 	os.Symlink(filepath.Join(home, ".ssh"), link)
@@ -81,6 +83,10 @@ func TestCheck(t *testing.T) {
 		{"Downloads/big.iso", true, true},
 		{"Downloads", true, false},
 		{".Trash/old-project", false, true}, // already trashed by the user
+		{".jcode", true, true},              // retired tool: Trash only
+		{".jcode", false, false},
+		{".jcode/sessions", false, false},
+		{".claude", true, false}, // always protected
 	}
 	for _, c := range cases {
 		err := g.Check(filepath.Join(home, c.path), c.trash)
@@ -108,7 +114,7 @@ func TestExtraProtected(t *testing.T) {
 }
 
 func TestLooksSecret(t *testing.T) {
-	yes := []string{".env", ".env.production", "prod.env", "id_rsa", "id_ed25519.pub", "cert.pem", "app.key", "credentials.json", ".npmrc", "service-account-prod.json"}
+	yes := []string{".env", ".env.production", "prod.env", "id_rsa", "id_ed25519.pub", "cert.pem", "app.key", "credentials.json", "auth.json", ".npmrc", "service-account-prod.json"}
 	no := []string{"index.js", "environment.ts", "keyboard.png", "README.md", "envelope.svg"}
 	for _, n := range yes {
 		if !LooksSecret(n, false) {
