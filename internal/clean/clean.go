@@ -6,16 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/BenitoPedro13/macsweep/internal/fsize"
 	"github.com/BenitoPedro13/macsweep/internal/rules"
 	"github.com/BenitoPedro13/macsweep/internal/safety"
+	"github.com/BenitoPedro13/macsweep/internal/trash"
 )
 
 type Outcome struct {
@@ -38,7 +39,12 @@ type Report struct {
 	FreedDisk int64     `json:"freedDisk"` // change in free space on the volume
 }
 
-// Run cleans the selected targets of a scan result. selected == nil means all.
+// safeArg limits per-item command arguments to plain names (Docker volume
+// names, for instance), so a target can never smuggle in a flag.
+var safeArg = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// Run cleans the selected targets of a scan result. selected == nil means all,
+// except for per-item command rules, which always need an explicit selection.
 func Run(ctx context.Context, home string, guard *safety.Guard, res rules.Result, selected []string, dryRun bool) (Report, error) {
 	r := res.Rule
 	rep := Report{Rule: r.ID, Action: string(r.Action), DryRun: dryRun, At: time.Now()}
@@ -53,14 +59,8 @@ func Run(ctx context.Context, home string, guard *safety.Guard, res rules.Result
 	if r.Action == rules.Command {
 		o := Outcome{Label: strings.Join(r.Command, " "), Estimated: res.Reclaimable}
 		if !dryRun {
-			cctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-			out, err := exec.CommandContext(cctx, r.Command[0], r.Command[1:]...).CombinedOutput()
-			cancel()
-			o.Output = tail(string(out), 2000)
-			o.Done = err == nil
-			if err != nil {
-				o.Error = err.Error()
-			}
+			o.Output, o.Error = runCmd(ctx, r.Command)
+			o.Done = o.Error == ""
 		}
 		rep.Outcomes = append(rep.Outcomes, o)
 		rep.Estimated = o.Estimated
@@ -68,6 +68,9 @@ func Run(ctx context.Context, home string, guard *safety.Guard, res rules.Result
 		byPath := map[string]rules.Target{}
 		for _, t := range res.Targets {
 			byPath[t.Path] = t
+		}
+		if selected == nil && r.Action == rules.Each {
+			return rep, errors.New("escolha os itens um por um na interface (macsweep serve): esta regra nunca roda em tudo de uma vez")
 		}
 		if selected == nil {
 			for _, t := range res.Targets {
@@ -80,13 +83,21 @@ func Run(ctx context.Context, home string, guard *safety.Guard, res rules.Result
 			switch {
 			case !ok:
 				o.Label, o.Refused = p, "não faz parte da última varredura desta regra"
+			case r.Action == rules.Each:
+				if !safeArg.MatchString(p) {
+					o.Refused = "nome inválido"
+				} else if !dryRun {
+					cmd := append(append([]string{}, r.Command...), p)
+					o.Output, o.Error = runCmd(ctx, cmd)
+					o.Done = o.Error == ""
+				}
 			default:
 				if err := guard.Check(p, r.Action == rules.Trash); err != nil {
 					o.Refused = err.Error()
 				} else if !dryRun {
 					var err error
 					if r.Action == rules.Trash {
-						err = moveToTrash(home, p)
+						err = trash.Move(home, p)
 					} else {
 						err = os.RemoveAll(p)
 					}
@@ -106,19 +117,19 @@ func Run(ctx context.Context, home string, guard *safety.Guard, res rules.Result
 	if !dryRun {
 		_, after, _ := fsize.Free(home)
 		rep.FreedDisk = after - before
-		audit(home, rep)
+		Audit(home, rep)
 	}
 	return rep, nil
 }
 
-func moveToTrash(home, p string) error {
-	trash := filepath.Join(home, ".Trash")
-	dst := filepath.Join(trash, filepath.Base(p))
-	if _, err := os.Lstat(dst); err == nil {
-		ext := filepath.Ext(dst)
-		dst = fmt.Sprintf("%s %s%s", strings.TrimSuffix(dst, ext), time.Now().Format("15.04.05"), ext)
+func runCmd(ctx context.Context, cmd []string) (output, errMsg string) {
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, cmd[0], cmd[1:]...).CombinedOutput()
+	if err != nil {
+		errMsg = err.Error()
 	}
-	return os.Rename(p, dst)
+	return tail(string(out), 2000), errMsg
 }
 
 func tail(s string, n int) string {
@@ -129,9 +140,10 @@ func tail(s string, n int) string {
 }
 
 // LogDir holds the audit log and the scheduled job's output.
-func LogDir(home string) string { return filepath.Join(home, "Library", "Logs", "macsweep") }
+func LogDir(home string) string { return trash.LogDir(home) }
 
-func audit(home string, rep Report) {
+// Audit appends a report to the audit log.
+func Audit(home string, rep Report) {
 	dir := LogDir(home)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
