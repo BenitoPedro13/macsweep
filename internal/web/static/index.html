@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="macsweep-token" content="{{TOKEN}}">
+  <title>macsweep</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Pular para o conteúdo</a>
+  <header class="top">
+    <div class="brand">
+      <h1>macsweep</h1>
+      <p class="tag">O que está ocupando seu disco, e o que dá para apagar sem perder nada.</p>
+    </div>
+    <section class="disk" aria-labelledby="disk-h">
+      <h2 id="disk-h" class="sr-only">Uso do disco</h2>
+      <div class="meter" aria-hidden="true"><span id="disk-bar"></span></div>
+      <p id="disk-text">Carregando…</p>
+    </section>
+  </header>
+
+  <nav class="tabs" aria-label="Seções">
+    <a href="#limpeza">Limpeza</a>
+    <a href="#explorar">Explorar disco</a>
+  </nav>
+
+  <main id="main">
+    <section id="limpeza" aria-labelledby="limpeza-h">
+      <div class="section-head">
+        <h2 id="limpeza-h">Limpeza</h2>
+        <div class="actions">
+          <button type="button" id="scan-all" class="primary">Escanear tudo</button>
+          <button type="button" id="clean-safe" disabled>Limpar tudo que é seguro</button>
+        </div>
+      </div>
+      <p class="hint">
+        <strong>Seguro</strong>: se recria sozinho, nada seu se perde.
+        <strong>Revisar</strong>: provavelmente sem uso, confira antes.
+        <strong>Info</strong>: só explica para onde foi o espaço.
+        Pastas com <code>.env</code>, chaves, certificados ou <code>.git</code> nunca são apagadas, e <code>~/.ssh</code>, <code>~/.config</code>, Keychains e afins são intocáveis.
+      </p>
+      <div id="groups"></div>
+    </section>
+
+    <section id="explorar" aria-labelledby="explorar-h">
+      <div class="section-head">
+        <h2 id="explorar-h">Explorar disco</h2>
+        <div class="actions">
+          <button type="button" data-root="home">Minha pasta</button>
+          <button type="button" data-root="/System/Volumes/Data">Volume inteiro</button>
+          <button type="button" id="tree-refresh" disabled>Recalcular</button>
+        </div>
+      </div>
+      <p class="hint">Mostra o tamanho real de cada pasta, contando hard links e arquivos esparsos só uma vez. Só leitura: daqui nada é apagado.</p>
+      <nav aria-label="Caminho atual" id="crumbs" class="crumbs"></nav>
+      <div id="tree" class="tree"></div>
+    </section>
+  </main>
+
+  <div id="status" role="status" aria-live="polite" class="sr-only"></div>
+
+  <dialog id="confirm" aria-labelledby="confirm-h">
+    <form method="dialog">
+      <h2 id="confirm-h"></h2>
+      <div id="confirm-body"></div>
+      <div class="actions end">
+        <button value="cancel" autofocus>Cancelar</button>
+        <button value="ok" class="danger" id="confirm-ok">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
