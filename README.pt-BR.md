@@ -69,11 +69,27 @@ e listadas em `autoRules`, e depois mostra uma notificação com o espaço liber
 |---|---|
 | **seguro** | Se recria sozinho (caches, downloads de gerenciadores de pacotes). Nada seu se perde. |
 | **revisar** | Provavelmente sem uso, mas confira: `node_modules` de projetos parados, pastas `.next`, versões antigas do Node, downloads antigos, arquivos enormes. |
-| **info** | Só explica o espaço: Docker.raw, snapshots do APFS, pastas de ferramentas de IA. Nunca é limpo. |
+| **info** | Só explica o espaço: Docker.raw e snapshots do APFS. Nunca é limpo. |
 
 Docker, pnpm store, Homebrew, Go e simuladores são limpos pelos **comandos oficiais
 de cada ferramenta** (`docker builder prune`, `pnpm store prune`, `brew cleanup`…),
-nunca apagando os arquivos internos delas na mão. Volumes do Docker nunca são apagados.
+nunca apagando os arquivos internos delas na mão. Volumes do Docker só são removidos um
+por um, escolhidos por você, e só os que nenhum container usa.
+
+## Explorar disco
+
+Navegue por qualquer pasta (sua home ou o volume inteiro). Os tamanhos aparecem conforme
+ficam prontos, pastas conhecidas vêm com uma explicação do que são e cada item tem os botões
+**Finder** e **Lixo**. O botão de Lixo só aparece no que a proteção permite; o resto mostra
+**protegido** e o motivo.
+
+## Pastas de ferramentas que você não usa mais
+
+`~/.jcode`, `~/.codex`, `~/.cursor`, `~/.gemini`, `~/.rustup`, `~/.cargo` e afins podem ir
+para o Lixo pela regra "Pastas de ferramentas de IA e toolchains" ou pelo explorador. A regra
+mostra se a ferramenta ainda está instalada (e onde, para você desinstalar). Como essas pastas
+guardam tokens de login, elas nunca são apagadas direto: vão para o Lixo primeiro.
+A `~/.claude` fica protegida.
 
 ## Proteções
 
@@ -85,8 +101,9 @@ Todo delete passa por `internal/safety` (coberto por testes):
   qualquer pasta que **contenha** um desses.
 - Dentro das pastas de projeto, só `node_modules` e pastas de build (`.next`, `.turbo`, `target` com `Cargo.toml`…) podem ser apagadas.
 - Antes de um delete permanente, a pasta é varrida: se tiver `.env*`, `*.pem`, `*.key`, `id_rsa*`,
-  `credentials*`, `npmrc` ou um repositório `.git`, ela é **recusada**.
+  `credentials*`, `auth.json`, `npmrc` ou um repositório `.git`, ela é **recusada**.
 - Links simbólicos nunca são seguidos nem apagados.
+- Pastas de ferramentas (`.codex`, `.cursor`, `.jcode`…) só vão para o Lixo, nunca são apagadas direto.
 - Downloads, arquivos grandes e backups de iPhone vão para o **Lixo**, não são apagados.
 - A interface web escuta só em `127.0.0.1`, confere o cabeçalho `Host` e exige um token gerado a cada execução para limpar.
 - Toda ação fica registrada em `~/Library/Logs/macsweep/actions.jsonl`.
@@ -121,16 +138,23 @@ locais do APFS**. Os snapshots `com.apple.os.update` são de atualizações do m
 somem depois que a atualização termina (reiniciar ajuda). O macOS não expõe o tamanho
 deles, então a diferença entre "usado" e o que o macsweep mede costuma estar ali.
 
-Para ver tudo, inclusive o Lixo e pastas protegidas, dê **Acesso Total ao Disco** ao
-app do terminal (Ajustes do Sistema › Privacidade e Segurança).
+## Acesso Total ao Disco
+
+Sem ele, o macOS esconde algumas pastas (Lixo, Mail, Safari, parte de Containers), que
+aparecem com tamanho incompleto. Nenhum app pode se dar essa permissão sozinho: é uma
+proteção do macOS. A interface mostra um aviso com o botão **Abrir Ajustes**, que abre a
+lista certa; ative ali o app de terminal de onde você roda o macsweep (iTerm, Terminal,
+Warp…) e abra o terminal de novo. Sem a permissão o macsweep continua funcionando, e a regra
+"Lixo" esvazia os itens que ele mesmo mandou para lá.
 
 ## Limitações conhecidas
 
 - **Clones APFS**: o pnpm no macOS copia pacotes como clones, que compartilham blocos
   com a store. Os tamanhos de `node_modules` e da store se sobrepõem, e quanto o
   `pnpm store prune` libera só se sabe depois de rodar (aparece como `?`).
-- O Docker.raw encolhe alguns minutos depois de limpar, não na hora.
-- As regras de Docker só funcionam com o Docker Desktop aberto.
+- O Docker.raw só devolve espaço ao macOS com o Docker Desktop aberto (só abrir o app já
+  costuma encolhê-lo bastante). As regras de Docker precisam dele aberto; a interface tem
+  o botão **Abrir Docker Desktop**.
 
 ## Licença
 
@@ -149,6 +173,7 @@ internal/fsize      medição real (blocos alocados, hard links contados uma vez
 internal/rules      onde procurar e como limpar cada coisa
 internal/safety     o guarda: o que nunca pode ser apagado
 internal/clean      executa a ação, registra no log
+internal/trash      manda para o Lixo e lembra o que mandou
 internal/schedule   agente do launchd
 internal/web        servidor local + UI (HTML/CSS/JS embutidos no binário)
 ```

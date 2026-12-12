@@ -29,9 +29,9 @@ safety guard that refuses anything that looks like a secret or source code.
 
 ## Features
 
-- **26 rules** covering Docker, pnpm, npm, Homebrew, Go, nvm, Playwright, Xcode and
+- **28 rules** covering Docker (including unused volumes, one by one), pnpm, npm, Homebrew, Go, nvm, Playwright, Xcode and
   simulators, app and Electron caches, stale `node_modules`, build folders, old
-  downloads, huge files, the Trash and APFS snapshots.
+  downloads, huge files, retired AI-tool folders, the Trash and APFS snapshots.
 - **Real sizes.** It counts allocated blocks, not apparent size, so sparse files like
   `Docker.raw` report what they actually use. Hard links are counted once, and it
   reports what is *reclaimable*, not just what is *there*.
@@ -40,8 +40,10 @@ safety guard that refuses anything that looks like a secret or source code.
 - **Uses each tool's own cleanup command.** `docker builder prune`, `pnpm store prune`,
   `brew cleanup`, `go clean`, `xcrun simctl delete unavailable`. It never rummages inside
   a tool's internal files. Docker volumes are never removed.
-- **Local web UI** with per-item selection, a disk explorer (an ncdu-like drill-down,
-  read-only) and confirmation dialogs.
+- **Local web UI** with per-item selection and confirmation dialogs.
+- **Disk explorer** that drills into any folder, fills in sizes as they are measured,
+  explains what well-known folders are, and offers *Reveal in Finder* and *Move to Trash*
+  on every item the safety guard allows.
 - **Scheduled cleanup** through a launchd agent that runs only `safe` rules weekly and
   posts a macOS notification with the result.
 - **Audit log** of every action in `~/Library/Logs/macsweep/actions.jsonl`.
@@ -55,15 +57,19 @@ Every deletion, whichever rule requested it, goes through
 - **Home only.** Nothing outside your home folder. Never the home folder itself, nor
   container folders such as `Documents`, `Library` or `Library/Caches`.
 - **Untouchable paths.** `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.kube`,
-  `~/.docker`, `~/.npmrc`, AI-tool folders (`~/.claude`, `~/.codex`, `~/.cursor`…),
-  Keychains, Preferences, iCloud Drive, Mail, Messages. Also any folder that *contains*
+  `~/.docker`, `~/.npmrc`, `~/.claude`, `~/.local`, Keychains, Preferences, iCloud Drive, Mail, Messages. Also any folder that *contains*
   one of them. Add your own with `extraProtected`.
 - **Projects are read-only** except for `node_modules` and build output (`.next`,
   `.turbo`, `.svelte-kit`, `.nuxt`, `.angular`, `.parcel-cache`, Rust `target` next to a
   `Cargo.toml`).
 - **Secret scan.** Before a permanent delete, the folder is walked. If it holds `.env*`,
   `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `credentials*`, `npmrc`, a `.git` repository and
-  similar, the deletion is **refused**.
+  `auth.json` and similar, the deletion is **refused**. Moving such a folder to the Trash
+  from the explorer shows a warning first.
+- **Tool folders go to the Trash only.** `~/.codex`, `~/.cursor`, `~/.jcode` and similar can
+  hold login tokens, so they are never deleted in one step.
+- **Docker volumes** are removed only one by one, from an explicit selection, and only
+  when no container uses them.
 - **No symlinks** are followed or deleted.
 - **Your files go to the Trash.** Downloads, large files and iOS backups are moved to the
   Trash, never deleted outright.
@@ -79,8 +85,10 @@ false approval could cost you a client's credentials.
 - macOS. Developed and tested on macOS 26 (Apple silicon). Intel builds are provided.
 - Optional: the tools you want cleaned (Docker Desktop, pnpm, Homebrew, Go, Xcode).
   Missing tools are reported as unavailable.
-- Recommended: grant **Full Disk Access** to your terminal app (System Settings ›
-  Privacy & Security) so the Trash and protected folders can be measured.
+- Recommended: **Full Disk Access** for the terminal app you run macsweep from. macOS
+  does not let any app grant this to itself; the UI shows a banner with an *Open Settings*
+  button that jumps straight to the right list. Without it, macsweep still works, but some
+  folders show partial sizes and the Trash rule only sees items macsweep put there.
 
 ## Install
 
@@ -142,8 +150,10 @@ warning if free space is still below `lowDiskGB`.
 | ID | Risk | Action |
 |---|---|---|
 | `docker-build-cache` | safe | `docker builder prune -af` |
+| `docker-containers` | review | `docker container prune -f` (named volumes untouched) |
+| `docker-volumes` | review | `docker volume rm`, one selected volume at a time, never all at once |
 | `docker-images` | review | `docker image prune -af` (containers and volumes untouched) |
-| `docker-disk` | info | size of `Docker.raw` and volumes |
+| `docker-disk` | info | size of `Docker.raw`; it only shrinks while Docker Desktop runs |
 | `pnpm-store` | safe | `pnpm store prune` |
 | `pnpm-cache` | safe | delete pnpm metadata cache |
 | `npm-cache` | safe | delete `~/.npm/_cacache`, `_npx`, `_logs` |
@@ -164,9 +174,9 @@ warning if free space is still below `lowDiskGB`.
 | `ios-backups` | review | iPhone/iPad backups → Trash |
 | `downloads-old` | review | old, large items in Downloads → Trash |
 | `large-files` | review | files above `largeFileMB` → Trash |
-| `trash` | review | empty the Trash |
+| `trash` | review | empty the Trash (without Full Disk Access: only items macsweep moved there) |
 | `snapshots` | info | local APFS snapshots |
-| `dev-tool-dirs` | info | AI-tool and toolchain folders |
+| `dev-tool-dirs` | review | AI-tool and toolchain folders (`.jcode`, `.codex`, `.cursor`, `.rustup`…) → Trash, with install status |
 
 ## Configuration
 
@@ -203,8 +213,9 @@ any tool can measure usually lives there.
 - **APFS clones.** On macOS, pnpm installs packages as copy-on-write clones that share
   blocks with its store. Sizes of `node_modules` and the store overlap, and how much
   `pnpm store prune` frees is only known after it runs (shown as `?`).
-- `Docker.raw` shrinks a few minutes after a cleanup, not instantly. Docker rules need
-  Docker Desktop running.
+- `Docker.raw` only returns free space to macOS while Docker Desktop is running (just
+  opening it often shrinks the file a lot). Docker rules need Docker Desktop running; the
+  UI has an *Open Docker Desktop* button.
 - macOS-only by design.
 
 ## Development
@@ -220,6 +231,7 @@ internal/fsize      disk usage: allocated blocks, hard links counted once
 internal/rules      where to look and how to clean each thing
 internal/safety     the guard: what must never be deleted
 internal/clean      runs an action and writes the audit log
+internal/trash      moves to the Trash and remembers what it moved
 internal/schedule   launchd agent
 internal/web        local server and UI (vanilla HTML/CSS/JS embedded in the binary)
 ```
