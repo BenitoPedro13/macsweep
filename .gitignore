@@ -1,0 +1,4 @@
+/macsweep
+/dist/
+*.test
+.DS_Store
