@@ -47,6 +47,14 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function post(path, body) {
+  return api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Macsweep-Token": token },
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
 const RISK = { safe: "Seguro", review: "Revisar", info: "Info" };
 const ACTION_VERB = { delete: "Apagar", trash: "Mover para o Lixo", command: "Executar" };
 
@@ -129,13 +137,17 @@ function renderResult(s) {
   body.replaceChildren();
 
   if (res.unavailable) body.append(h("p", { class: "notice" }, res.unavailable));
+  if (res.notice) body.append(h("p", { class: "notice" }, res.notice));
+  if ((res.unavailable || res.notice) && rule.id.startsWith("docker-")) {
+    body.append(h("button", { type: "button", class: "primary", onclick: startDocker }, "Abrir Docker Desktop"));
+  }
   if (res.error) body.append(h("p", { class: "notice error" }, `Erro: ${res.error}`));
   if (!res.targets.length) {
     if (!res.unavailable && !res.error) body.append(h("p", { class: "hint" }, `Nada encontrado (${res.took}).`));
     return;
   }
 
-  const selectable = rule.action === "delete" || rule.action === "trash";
+  const selectable = ["delete", "trash", "each"].includes(rule.action);
   const preselect = rule.risk === "safe";
   const boxes = [];
   const rows = res.targets.map((t, i) => {
@@ -153,7 +165,7 @@ function renderResult(s) {
         box ? h("label", { for: id }, t.label) : t.label,
         t.detail ? h("small", {}, t.detail) : null,
         t.errors ? h("small", {}, `${t.errors} itens sem permissão de leitura`) : null),
-      h("td", { class: "num" }, bytes(t.bytes)),
+      h("td", { class: "num" }, t.bytes ? bytes(t.bytes) : "—"),
       rule.risk === "info" ? null : h("td", { class: "num" }, t.reclaimable < 0 ? "?" : bytes(t.reclaimable)));
   });
 
@@ -194,7 +206,7 @@ function renderResult(s) {
       h("span", {}, `${sel.length} de ${boxes.length} selecionados · ~${bytes(total)}`),
       h("button", { type: "button", class: "danger", disabled: !sel.length,
         onclick: () => runClean(rule.id, sel.map((b) => b.dataset.path)) },
-        rule.action === "trash" ? "Mover selecionados para o Lixo" : "Apagar selecionados"));
+        { trash: "Mover selecionados para o Lixo", each: "Remover selecionados" }[rule.action] ?? "Apagar selecionados"));
   }
   refreshFoot();
 }
@@ -217,7 +229,9 @@ function describeClean(rule, paths) {
   }
   const items = s.result.targets.filter((t) => paths.includes(t.path));
   const total = items.reduce((a, t) => a + t.reclaimable, 0);
-  const what = rule.action === "trash"
+  const what = rule.action === "each"
+    ? `${items.length} itens serão removidos com ${rule.command.join(" ")} (~${bytes(total)}). Não há como desfazer.`
+    : rule.action === "trash"
     ? `${items.length} itens vão para o Lixo (~${bytes(total)}). Só liberam espaço quando você esvaziar o Lixo.`
     : `${items.length} itens serão apagados permanentemente (~${bytes(total)}).`;
   return [h("p", {}, what), h("ul", {}, items.slice(0, 50).map((t) => h("li", {}, t.label))),
@@ -229,7 +243,7 @@ async function runClean(id, paths, { skipConfirm = false } = {}) {
   const rule = s.rule;
   if (!skipConfirm) {
     const ok = await confirmDialog(rule.name, describeClean(rule, paths ?? []),
-      rule.action === "command" ? "Executar" : ACTION_VERB[rule.action]);
+      rule.action === "command" ? "Executar" : rule.action === "each" ? "Remover" : ACTION_VERB[rule.action]);
     if (!ok) return null;
   }
   const body = s.el.querySelector(".rule-body");
@@ -242,7 +256,10 @@ async function runClean(id, paths, { skipConfirm = false } = {}) {
     });
     const refused = rep.outcomes.filter((o) => o.refused);
     const failed = rep.outcomes.filter((o) => o.error);
-    const msg = `${rule.name}: ${bytes(Math.max(rep.freedDisk, 0))} liberados no disco.`;
+    const moved = rep.outcomes.filter((o) => o.done).length;
+    const msg = rule.action === "trash"
+      ? `${rule.name}: ${moved} itens foram para o Lixo (~${bytes(rep.estimated)}). O espaço volta quando você esvaziar o Lixo (regra "Lixo", em Seus arquivos).`
+      : `${rule.name}: ${bytes(Math.max(rep.freedDisk, 0))} liberados no disco.`;
     announce(msg);
     await scanRule(id);
     body.prepend(h("div", {},
@@ -259,6 +276,53 @@ async function runClean(id, paths, { skipConfirm = false } = {}) {
     body.replaceChildren(h("p", { class: "notice error" }, `Erro: ${e.message}`));
     return null;
   }
+}
+
+// ── Docker ─────────────────────────────────────────────────────────────
+// Docker rules need the daemon. Open Docker Desktop, wait until it answers,
+// then rescan every Docker rule.
+async function startDocker() {
+  const ids = [...state.keys()].filter((id) => id.startsWith("docker-"));
+  try {
+    await post("/api/docker/start");
+  } catch (e) {
+    announce(`Erro: ${e.message}`);
+    return;
+  }
+  for (const id of ids) {
+    state.get(id).el.querySelector(".rule-body").replaceChildren(
+      h("p", { class: "hint" }, "Abrindo o Docker Desktop… costuma levar de 20 segundos a 1 minuto."));
+  }
+  for (let i = 0; i < 36; i++) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const res = await api("/api/scan/docker-build-cache").catch(() => null);
+    if (res && !res.unavailable) break;
+  }
+  for (const id of ids) await scanRule(id);
+  announce("Docker pronto: regras de Docker escaneadas.");
+}
+
+// ── Full Disk Access ───────────────────────────────────────────────────
+async function loadPermissions() {
+  const p = await api("/api/permissions");
+  const box = $("#fda");
+  if (p.fullDiskAccess) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren(
+    h("h2", {}, "Falta Acesso Total ao Disco"),
+    h("p", {}, "Sem ele, o macOS esconde algumas pastas (Lixo, Mail, Safari, parte de Containers) e elas aparecem com tamanho incompleto. " +
+      "Nenhum app pode se dar essa permissão sozinho: é uma proteção do macOS. Você liga em três passos:"),
+    h("ol", {},
+      h("li", {}, "Clique em ", h("strong", {}, "Abrir Ajustes"), "."),
+      h("li", {}, "Ative ", h("strong", {}, p.terminal), " na lista (é de onde o macsweep foi aberto). Se não aparecer, clique em +, vá em Aplicativos e escolha o app."),
+      h("li", {}, "Feche e abra ", h("strong", {}, p.terminal), " de novo e rode ", h("code", {}, "macsweep serve"), ".")),
+    h("div", { class: "actions" },
+      h("button", { type: "button", class: "primary", onclick: () => post("/api/open-settings").catch((e) => announce(e.message)) }, "Abrir Ajustes"),
+      h("button", { type: "button", onclick: loadPermissions }, "Verificar de novo"),
+      h("button", { type: "button", onclick: () => (box.hidden = true) }, "Agora não")));
 }
 
 // ── Bulk actions ───────────────────────────────────────────────────────
@@ -302,33 +366,122 @@ async function cleanSafe() {
 }
 
 // ── Disk explorer ──────────────────────────────────────────────────────
+// The folder list arrives at once; each item's size is then measured
+// separately (a few at a time) and filled in as it arrives, so a big folder
+// like ~/Library no longer looks frozen.
 let home = "";
 let treePath = "";
+let treeGen = 0;
 
 async function openTree(path, refresh = false) {
+  const gen = ++treeGen;
   treePath = path;
   const tree = $("#tree");
   $("#tree-refresh").disabled = false;
   renderCrumbs(path);
-  tree.replaceChildren(h("p", { class: "tree-msg" }, "Medindo… pastas grandes podem levar um minuto."));
+  tree.replaceChildren(h("p", { class: "tree-msg" }, "Abrindo…"));
+  let d;
   try {
-    const q = new URLSearchParams({ path });
-    if (refresh) q.set("refresh", "1");
-    const d = await api(`/api/tree?${q}`);
-    if (treePath !== path) return;
-    const max = d.children[0]?.bytes || 1;
-    tree.replaceChildren(
-      ...d.children.filter((c) => c.bytes > 0).map((c) => h("div", { class: "tree-row" },
-        h("div", { class: "name" }, c.isDir
-          ? h("button", { type: "button", class: "link", onclick: () => openTree(c.path) }, `${c.name}/`)
-          : c.name),
-        h("div", { class: "bar", "aria-hidden": "true" }, barFill(c.bytes / max)),
-        h("div", { class: "num" }, bytes(c.bytes)))),
-      h("p", { class: "tree-msg" }, `Total: ${bytes(d.total)}`,
-        d.errors ? ` · ${d.errors} itens sem permissão de leitura (dê "Acesso Total ao Disco" ao terminal para ver tudo)` : ""));
-    announce(`${path}: ${bytes(d.total)}`);
+    d = await api(`/api/list?${new URLSearchParams({ path })}`);
   } catch (e) {
     tree.replaceChildren(h("p", { class: "tree-msg" }, `Erro: ${e.message}`));
+    return;
+  }
+  if (gen !== treeGen) return;
+
+  const rows = d.children.map((c) => ({ ...c, bytes: null, errors: 0 }));
+  const progress = h("p", { class: "tree-msg", "aria-live": "polite" });
+  const list = h("div", { role: "list" });
+  tree.replaceChildren(d.note ? h("p", { class: "tree-note" }, d.note) : "", list, progress);
+
+  const render = () => {
+    const done = rows.filter((r) => r.bytes !== null);
+    const max = Math.max(1, ...done.map((r) => r.bytes));
+    const sorted = done.length === rows.length ? [...rows].sort((a, b) => b.bytes - a.bytes) : rows;
+    list.replaceChildren(...sorted.filter((r) => r.bytes !== 0).map((r) => treeRow(r, max)));
+    const total = done.reduce((a, r) => a + r.bytes, 0);
+    const errs = done.reduce((a, r) => a + r.errors, 0);
+    progress.textContent = done.length < rows.length
+      ? `Medindo ${done.length} de ${rows.length}… (${bytes(total)} até agora)`
+      : `Total: ${bytes(total)}${errs ? ` · ${errs} itens sem permissão de leitura: veja o aviso de Acesso Total ao Disco no topo` : ""}`;
+  };
+  render();
+
+  const queue = [...rows];
+  const worker = async () => {
+    while (queue.length && gen === treeGen) {
+      const r = queue.shift();
+      try {
+        const q = new URLSearchParams({ path: r.path });
+        if (refresh) q.set("refresh", "1");
+        const u = await api(`/api/size?${q}`);
+        r.bytes = u.bytes;
+        r.errors = u.errors;
+      } catch {
+        r.bytes = 0;
+      }
+      if (gen === treeGen) render();
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (gen === treeGen) announce(`${path}: medição concluída.`);
+}
+
+function treeRow(r, max) {
+  const ruleName = ruleForPath(r.path);
+  const name = r.isDir
+    ? h("button", { type: "button", class: "link", onclick: () => openTree(r.path) }, `${r.name}/`)
+    : h("span", {}, r.name);
+  const actions = h("div", { class: "row-actions" },
+    h("button", { type: "button", class: "small", onclick: () => reveal(r.path), "aria-label": `Mostrar ${r.name} no Finder` }, "Finder"),
+    r.canTrash
+      ? h("button", { type: "button", class: "small danger-outline", onclick: () => trashFromTree(r), "aria-label": `Mover ${r.name} para o Lixo` }, "Lixo")
+      : h("span", { class: "badge info", title: r.blocked || "" }, "protegido"));
+  return h("div", { class: "tree-row", role: "listitem" },
+    h("div", { class: "name" }, name,
+      r.note ? h("small", {}, r.note) : null,
+      ruleName ? h("small", { class: "rule-link" }, `Limpável pela regra "${ruleName}"`) : null,
+      !r.canTrash && r.blocked ? h("small", { class: "sr-only" }, `Protegido: ${r.blocked}`) : null),
+    h("div", { class: "bar", "aria-hidden": "true" }, r.bytes === null ? null : barFill(r.bytes / max)),
+    h("div", { class: "num" }, r.bytes === null ? "…" : bytes(r.bytes)),
+    actions);
+}
+
+// Links explorer rows to the rule whose last scan listed the same path.
+function ruleForPath(path) {
+  for (const { rule, result } of state.values()) {
+    if (result?.targets.some((t) => t.path === path)) return rule.name;
+  }
+  return "";
+}
+
+async function reveal(path) {
+  try {
+    await post("/api/reveal", { path });
+  } catch (e) {
+    announce(`Erro: ${e.message}`);
+  }
+}
+
+async function trashFromTree(r) {
+  let secret = "";
+  try {
+    secret = (await api(`/api/inspect?${new URLSearchParams({ path: r.path })}`)).secret;
+  } catch { /* the dialog still works without the warning */ }
+  const ok = await confirmDialog(`Mover "${r.name}" para o Lixo?`, [
+    h("p", {}, `${r.bytes === null ? "" : `${bytes(r.bytes)}. `}Dá para recuperar pelo Finder até o Lixo ser esvaziado. ` +
+      `O espaço só é liberado quando você esvaziar o Lixo (regra "Lixo" na Limpeza).`),
+    secret ? h("p", { class: "notice error" }, `Atenção: contém ${secret.replace(home, "~")}, que parece um segredo ou repositório git. Tem certeza?`) : null,
+  ], "Mover para o Lixo");
+  if (!ok) return;
+  try {
+    await post("/api/trash", { path: r.path });
+    announce(`${r.name} foi para o Lixo.`);
+    loadDisk();
+    openTree(treePath);
+  } catch (e) {
+    announce(`Erro: ${e.message}`);
+    await confirmDialog("Não foi possível mover", [h("p", {}, e.message)], "OK");
   }
 }
 
@@ -362,7 +515,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   try {
     const d = await api("/api/disk");
     home = d.home;
-    await Promise.all([loadDisk(), loadRules()]);
+    await Promise.all([loadDisk(), loadRules(), loadPermissions()]);
   } catch (e) {
     $("#disk-text").textContent = `Erro ao falar com o macsweep: ${e.message}`;
   }

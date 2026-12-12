@@ -22,6 +22,8 @@
     </section>
   </header>
 
+  <section id="fda" class="fda" hidden aria-live="polite"></section>
+
   <nav class="tabs" aria-label="Seções">
     <a href="#limpeza">Limpeza</a>
     <a href="#explorar">Explorar disco</a>
@@ -54,7 +56,7 @@
           <button type="button" id="tree-refresh" disabled>Recalcular</button>
         </div>
       </div>
-      <p class="hint">Mostra o tamanho real de cada pasta, contando hard links e arquivos esparsos só uma vez. Só leitura: daqui nada é apagado.</p>
+      <p class="hint">Navegue pelas pastas para descobrir o que ocupa espaço. Os tamanhos aparecem conforme ficam prontos, e cada pasta conhecida traz uma explicação do que ela é. O que a proteção permite pode ir para o Lixo; o resto aparece como protegido.</p>
       <nav aria-label="Caminho atual" id="crumbs" class="crumbs"></nav>
       <div id="tree" class="tree"></div>
     </section>

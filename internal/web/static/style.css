@@ -134,9 +134,14 @@ td.item small { display: block; color: var(--muted); word-break: normal; }
 .crumbs span { color: var(--muted); }
 .tree { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .tree:empty { display: none; }
-.tree-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(80px, 1fr) 7rem; gap: 1rem; align-items: center; padding: 0.4rem 1rem; border-bottom: 1px solid var(--line); }
+.tree-row { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(60px, 1fr) 6.5rem 9.5rem; gap: 1rem; align-items: center; padding: 0.5rem 1rem; border-bottom: 1px solid var(--line); }
 .tree-row:last-child { border-bottom: 0; }
-.tree-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-row .name { min-width: 0; }
+.tree-row .name > button, .tree-row .name > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.tree-row .name small { display: block; color: var(--muted); font-size: 0.82rem; line-height: 1.35; }
+.tree-row .name small.rule-link { color: var(--safe); }
+.row-actions { display: flex; gap: 0.35rem; align-items: center; justify-content: flex-end; }
+.tree-note { margin: 0; padding: 0.75rem 1rem; border-bottom: 1px solid var(--line); color: var(--muted); }
 .tree-row .bar { height: 8px; background: var(--bar); border-radius: 99px; overflow: hidden; }
 .tree-row .bar span { display: block; height: 100%; background: var(--bar-fill); }
 .tree-row .num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -153,4 +158,27 @@ dialog ul { max-height: 40vh; overflow: auto; padding-left: 1.2rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .meter span, .tree-row .bar span { transition: width 0.3s ease; }
+}
+
+[hidden] { display: none !important; }
+button.small { padding: 0.2rem 0.6rem; font-size: 0.85rem; }
+button.danger-outline { color: var(--danger); border-color: var(--danger); }
+
+.fda {
+  margin: 1.25rem clamp(1rem, 4vw, 3rem) 0;
+  max-width: 1200px;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--review);
+  background: var(--review-bg);
+  border-radius: var(--radius);
+}
+.fda h2 { font-size: 1.1rem; color: var(--review); }
+.fda p, .fda ol { margin: 0.5rem 0; max-width: 85ch; }
+.fda .actions { margin-top: 0.75rem; }
+pre { white-space: pre-wrap; font: 0.85rem ui-monospace, Menlo, monospace; }
+
+@media (max-width: 720px) {
+  .tree-row { grid-template-columns: 1fr 5.5rem; }
+  .tree-row .bar { display: none; }
+  .row-actions { grid-column: 1 / -1; justify-content: flex-start; }
 }

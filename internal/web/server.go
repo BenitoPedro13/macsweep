@@ -13,8 +13,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 
@@ -33,9 +31,10 @@ type Server struct {
 	token string
 	addr  string
 
-	mu   sync.Mutex
-	last map[string]rules.Result
-	tree map[string]treeResp
+	mu     sync.Mutex
+	last   map[string]rules.Result
+	sizes  map[string]fsize.Usage // explorer measurements, cleared after any cleanup
+	listed map[string]bool        // paths the explorer has shown; only these can be trashed from it
 }
 
 func New(env *rules.Env, guard *safety.Guard, port int) *Server {
@@ -44,7 +43,7 @@ func New(env *rules.Env, guard *safety.Guard, port int) *Server {
 	return &Server{
 		env: env, guard: guard, token: hex.EncodeToString(b),
 		addr: fmt.Sprintf("127.0.0.1:%d", port),
-		last: map[string]rules.Result{}, tree: map[string]treeResp{},
+		last: map[string]rules.Result{}, sizes: map[string]fsize.Usage{}, listed: map[string]bool{},
 	}
 }
 
@@ -60,7 +59,14 @@ func (s *Server) ListenAndServe() error {
 	mux.HandleFunc("GET /api/rules", s.rulesList)
 	mux.HandleFunc("GET /api/scan/{id}", s.scan)
 	mux.HandleFunc("POST /api/clean/{id}", s.clean)
-	mux.HandleFunc("GET /api/tree", s.treeHandler)
+	mux.HandleFunc("GET /api/list", s.list)
+	mux.HandleFunc("GET /api/size", s.size)
+	mux.HandleFunc("GET /api/inspect", s.inspect)
+	mux.HandleFunc("POST /api/trash", s.trashItem)
+	mux.HandleFunc("POST /api/reveal", s.reveal)
+	mux.HandleFunc("GET /api/permissions", s.permissions)
+	mux.HandleFunc("POST /api/open-settings", s.openSettings)
+	mux.HandleFunc("POST /api/docker/start", s.startDocker)
 	ln, err := net.Listen("tcp", s.addr)
 	if err != nil {
 		return err
@@ -133,8 +139,7 @@ func (s *Server) scan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clean(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Macsweep-Token") != s.token {
-		writeJSON(w, 403, map[string]string{"error": "token inválido: recarregue a página"})
+	if !s.authorized(w, r) {
 		return
 	}
 	id := r.PathValue("id")
@@ -162,53 +167,8 @@ func (s *Server) clean(w http.ResponseWriter, r *http.Request) {
 	if !body.DryRun {
 		s.mu.Lock()
 		delete(s.last, id)
-		s.tree = map[string]treeResp{}
+		s.sizes = map[string]fsize.Usage{}
 		s.mu.Unlock()
 	}
 	writeJSON(w, 200, rep)
-}
-
-type treeResp struct {
-	Path     string        `json:"path"`
-	Parent   string        `json:"parent,omitempty"`
-	Total    int64         `json:"total"`
-	Children []fsize.Entry `json:"children"`
-	Errors   int64         `json:"errors"`
-}
-
-func (s *Server) treeHandler(w http.ResponseWriter, r *http.Request) {
-	p := r.URL.Query().Get("path")
-	if p == "" {
-		p = s.env.Home
-	}
-	if !filepath.IsAbs(p) {
-		writeJSON(w, 400, map[string]string{"error": "caminho precisa ser absoluto"})
-		return
-	}
-	p = filepath.Clean(p)
-	s.mu.Lock()
-	cached, ok := s.tree[p]
-	s.mu.Unlock()
-	if ok && r.URL.Query().Get("refresh") == "" {
-		writeJSON(w, 200, cached)
-		return
-	}
-	kids, err := fsize.Children(r.Context(), p)
-	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
-		return
-	}
-	sort.Slice(kids, func(i, j int) bool { return kids[i].Bytes > kids[j].Bytes })
-	resp := treeResp{Path: p, Children: kids}
-	if p != "/" {
-		resp.Parent = filepath.Dir(p)
-	}
-	for _, k := range kids {
-		resp.Total += k.Bytes
-		resp.Errors += k.Errors
-	}
-	s.mu.Lock()
-	s.tree[p] = resp
-	s.mu.Unlock()
-	writeJSON(w, 200, resp)
 }
