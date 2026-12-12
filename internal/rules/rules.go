@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/BenitoPedro13/macsweep/internal/fsize"
+	"github.com/BenitoPedro13/macsweep/internal/safety"
+	"github.com/BenitoPedro13/macsweep/internal/trash"
 )
 
 type Risk string
@@ -32,6 +34,7 @@ const (
 	Delete  Action = "delete"  // permanent delete of the selected targets
 	Trash   Action = "trash"   // move the selected targets to the Trash
 	Command Action = "command" // run the tool's own cleanup command
+	Each    Action = "each"    // run Command once per selected target, with its Path as the last argument
 	None    Action = "none"
 )
 
@@ -63,6 +66,7 @@ type Result struct {
 	// Some of the reclaimable amount can only be known by running the cleanup.
 	ReclaimableUnknown bool   `json:"reclaimableUnknown,omitempty"`
 	Unavailable        string `json:"unavailable,omitempty"`
+	Notice             string `json:"notice,omitempty"` // shown, but does not block cleaning
 	Error              string `json:"error,omitempty"`
 	Took               string `json:"took"`
 }
@@ -78,9 +82,12 @@ func (r *Rule) Scan(ctx context.Context, e *Env) Result {
 		res.Auto = res.Auto || id == r.ID
 	}
 	var u unavailable
+	var n notice
 	switch {
 	case errors.As(err, &u):
 		res.Unavailable = u.Error()
+	case errors.As(err, &n):
+		res.Notice = n.Error()
 	case err != nil:
 		res.Error = err.Error()
 	}
@@ -119,6 +126,30 @@ var All = []*Rule{
 		},
 	},
 	{
+		ID: "docker-containers", Group: "Docker", Name: "Containers Docker parados", Risk: Review, Action: Command,
+		Command:     []string{"docker", "container", "prune", "-f"},
+		Description: "Containers que não estão rodando. Dados gravados dentro deles (fora de volumes) se perdem; volumes nomeados, onde ficam bancos de dados, continuam intactos.",
+		find: func(ctx context.Context, e *Env) ([]Target, error) {
+			rows, err := dockerDF(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return []Target{dockerTarget(rows["Containers"], "Containers")}, nil
+		},
+	},
+	{
+		ID: "docker-volumes", Group: "Docker", Name: "Volumes Docker sem container", Risk: Review, Action: Each,
+		Command: []string{"docker", "volume", "rm"},
+		Description: "Volumes que nenhum container usa. Os anônimos (nome em hash) costumam ser descartáveis. Os nomeados guardam dados de um projeto, " +
+			"geralmente o banco de dados: apague só os que você reconhece e não precisa mais. Não há como desfazer.",
+		find: func(ctx context.Context, e *Env) ([]Target, error) {
+			if _, err := dockerDF(ctx); err != nil {
+				return nil, err
+			}
+			return dockerVolumes(ctx)
+		},
+	},
+	{
 		ID: "docker-images", Group: "Docker", Name: "Imagens Docker sem uso", Risk: Review, Action: Command,
 		Command:     []string{"docker", "image", "prune", "-af"},
 		Description: "Imagens que nenhum container (nem parado) usa. Serão baixadas de novo se um projeto precisar. Containers e volumes não são tocados.",
@@ -132,8 +163,8 @@ var All = []*Rule{
 	},
 	{
 		ID: "docker-disk", Group: "Docker", Name: "Disco virtual do Docker (Docker.raw)", Risk: Info, Action: None,
-		Description: "Todo o Docker vive dentro deste arquivo. Ele encolhe sozinho alguns minutos depois de limpar cache e imagens. " +
-			"Os volumes podem conter bancos de dados de projetos de clientes, então o macsweep nunca os apaga. Para reduzir o limite máximo, use Docker Desktop › Settings › Resources.",
+		Description: "Todo o Docker vive dentro deste arquivo. Ele só devolve ao macOS o espaço que não usa mais enquanto o Docker Desktop está aberto: " +
+			"abrir o app (e esperar alguns minutos depois de uma limpeza) já costuma encolhê-lo bastante. Para reduzir o limite máximo, use Docker Desktop › Settings › Resources.",
 		find: func(ctx context.Context, e *Env) ([]Target, error) {
 			raw := e.H("Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw")
 			if !exists(raw) {
@@ -142,12 +173,14 @@ var All = []*Rule{
 			t := Target{Label: "Docker.raw", Path: raw, Usage: fsize.Measure(ctx, raw), Modified: modTime(raw)}
 			t.Reclaimable = 0
 			out := []Target{t}
-			if rows, err := dockerDF(ctx); err == nil {
-				v := dockerTarget(rows["Local Volumes"], "Volumes (nunca apagados)")
-				v.Reclaimable = 0
-				out = append(out, v)
+			rows, err := dockerDF(ctx)
+			if err != nil {
+				return out, notice("O Docker Desktop está fechado, e é ele quem devolve ao macOS o espaço livre dentro deste arquivo. Abra-o para encolher o Docker.raw e liberar as outras regras de Docker.")
 			}
-			return out, nil
+			// Volumes live inside Docker.raw: shown for context, not added to the total.
+			v := dockerTarget(rows["Local Volumes"], "Volumes, dentro do Docker.raw (veja a regra de volumes)")
+			v.Bytes, v.Reclaimable = 0, 0
+			return append(out, v), nil
 		},
 	},
 
@@ -430,9 +463,14 @@ var All = []*Rule{
 	},
 	{
 		ID: "trash", Group: "Seus arquivos", Name: "Lixo", Risk: Review, Action: Delete,
-		Description: "Itens que você já mandou para o Lixo ainda ocupam espaço até ele ser esvaziado.",
+		Description: "Itens no Lixo ainda ocupam espaço até ele ser esvaziado. Apagar daqui é definitivo.",
 		find: func(ctx context.Context, e *Env) ([]Target, error) {
-			return e.childTargets(ctx, e.H(".Trash"))
+			if HasFullDiskAccess(e.Home) {
+				return e.childTargets(ctx, e.H(".Trash"))
+			}
+			ts := e.measureAll(ctx, trash.Tracked(e.Home), func(string) string { return "enviado pelo macsweep" })
+			return ts, notice("Sem Acesso Total ao Disco o macOS esconde o conteúdo do Lixo: aqui aparecem só os itens que o macsweep mandou para lá. " +
+				"Para ver tudo, libere o acesso (aviso no topo da página) ou esvazie pelo Finder.")
 		},
 	},
 
@@ -462,18 +500,16 @@ var All = []*Rule{
 		},
 	},
 	{
-		ID: "dev-tool-dirs", Group: "Sistema (só informação)", Name: "Pastas de ferramentas de IA e toolchains", Risk: Info, Action: None,
-		Description: "Histórico de sessões, extensões e toolchains (Claude, Codex, Cursor, Rust…). Contêm configurações e memória, então o macsweep não apaga nada aqui: limpe pelas próprias ferramentas.",
+		ID: "dev-tool-dirs", Group: "Ferramentas", Name: "Pastas de ferramentas de IA e toolchains", Risk: Review, Action: Trash,
+		Description: "Sessões, histórico, extensões e toolchains de CLIs (Codex, Cursor, Gemini, Rust…). Se você não usa mais a ferramenta, mande a pasta para o Lixo; " +
+			"se usa, ela perde login e histórico. Vão para o Lixo (dá para desfazer) e liberam espaço quando você esvaziar o Lixo. " +
+			"A ~/.claude fica de fora: guarda a configuração e a memória do Claude Code.",
 		find: func(ctx context.Context, e *Env) ([]Target, error) {
 			var ps []string
-			for _, d := range []string{".jcode", ".codex", ".claude", ".cursor", ".gemini", ".opencode", ".rustup", ".cargo", ".local", ".bun", ".ollama"} {
+			for _, d := range safety.TrashOnlyRel {
 				ps = append(ps, e.H(d))
 			}
-			ts := e.measureAll(ctx, existing(ps...), nil)
-			for i := range ts {
-				ts[i].Reclaimable = 0
-			}
-			return ts, nil
+			return e.measureAll(ctx, existing(ps...), func(p string) string { return toolDetail(e.Home, p) }), nil
 		},
 	},
 }

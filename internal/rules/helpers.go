@@ -262,3 +262,81 @@ func unknownReclaim(ts []Target, detail string) []Target {
 	}
 	return ts
 }
+
+type notice string
+
+func (n notice) Error() string { return string(n) }
+
+// HasFullDiskAccess probes folders macOS only shows to apps with Full Disk
+// Access. The responsible app is the terminal that launched macsweep.
+func HasFullDiskAccess(home string) bool {
+	for _, p := range []string{".Trash", "Library/Safari", "Library/Mail"} {
+		if _, err := os.ReadDir(filepath.Join(home, p)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// toolWhere says where the CLI or app owning a tool folder is installed, or
+// "" if it cannot be found.
+func toolWhere(home, dir string) string {
+	name := strings.TrimPrefix(dir, ".")
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	for _, app := range []string{"/Applications", filepath.Join(home, "Applications")} {
+		a := filepath.Join(app, strings.ToUpper(name[:1])+name[1:]+".app")
+		if exists(a) {
+			return a
+		}
+	}
+	return ""
+}
+
+func toolDetail(home, folder string) string {
+	where := toolWhere(home, filepath.Base(folder))
+	switch {
+	case where == "":
+		return "a ferramenta não parece mais instalada"
+	case strings.HasPrefix(where, folder+"/"):
+		return "instalada dentro desta pasta: mandar para o Lixo também a desinstala"
+	default:
+		return "ainda instalada em " + where + ": desinstale também se não usa mais"
+	}
+}
+
+// dockerVolumes lists volumes no container references, one target each, with
+// the volume name as Path (the argument to `docker volume rm`).
+func dockerVolumes(ctx context.Context) ([]Target, error) {
+	out, err := run(ctx, 2*time.Minute, "docker", "system", "df", "-v", "--format", "{{json .Volumes}}")
+	if err != nil {
+		return nil, err
+	}
+	var vols []struct {
+		Name, Links, Size, Labels string
+	}
+	if err := json.Unmarshal([]byte(out), &vols); err != nil {
+		return nil, err
+	}
+	var ts []Target
+	for _, v := range vols {
+		if v.Links != "0" {
+			continue
+		}
+		size := parseDockerSize(v.Size)
+		t := Target{Path: v.Name, Label: v.Name, Usage: fsize.Usage{Bytes: size, Reclaimable: size}}
+		if strings.Contains(v.Labels, "com.docker.volume.anonymous") {
+			t.Label = v.Name[:min(12, len(v.Name))] + "…"
+			t.Detail = "anônimo: criado automaticamente por um container, normalmente descartável"
+		} else {
+			t.Detail = "nomeado: pode ter o banco de dados de um projeto"
+			if p, _, ok := strings.Cut(v.Name, "_"); ok {
+				t.Detail = "nomeado, do projeto \"" + p + "\": pode ter o banco de dados dele"
+			}
+		}
+		ts = append(ts, t)
+	}
+	sort.Slice(ts, func(i, j int) bool { return ts[i].Bytes > ts[j].Bytes })
+	return ts, nil
+}
