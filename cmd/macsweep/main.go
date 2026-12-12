@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -120,7 +121,7 @@ func main() {
 		fmt.Println("Arquivo de configuração:", p)
 		printJSON(cfg)
 	case "version", "--version", "-v":
-		fmt.Println("macsweep", version)
+		fmt.Println("macsweep", buildVersion())
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -376,6 +377,18 @@ func tree(ctx context.Context, p string) {
 	if errs > 0 {
 		fmt.Printf("(%d itens sem permissão de leitura)\n", errs)
 	}
+}
+
+// buildVersion prefers the -ldflags version, then the module version that
+// `go install …@vX` records in the binary.
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
 }
 
 func human(n int64) string {
